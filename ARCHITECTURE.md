@@ -14,7 +14,7 @@ Most conversational AI systems in financial services suffer from two fatal desig
 
 **Our Architectural Solution**:
 We enforce a strict **three-layer decoupled architecture**:
-- **Layer 1 (Understanding)**: A dedicated, fine-tuned multilingual transformer model (**MuRIL**, $< 300\text{M}$ parameters) running on CPU for real-time intent classification ($< 20\text{ ms}$).
+- **Layer 1 (Understanding)**: A dedicated, fine-tuned multilingual transformer model (**MuRIL**, $< 300\text{M}$ parameters) running on CPU for real-time intent classification (target: tens of milliseconds per message; not yet benchmarked).
 - **Layer 2 (Conversation & Voice)**: A natural, WhatsApp-style Hinglish conversational agent that guides users, gathers missing fields, and handles voice STT/TTS without ever touching credit risk logic.
 - **Layer 3 (Decision Engine)**: A 100% deterministic, audit-compliant Python rules engine evaluating credit scores, Fixed Obligation to Income Ratio (FOIR), and Account Aggregator (AA) data.
 
@@ -30,7 +30,7 @@ flowchart TD
     end
 
     subgraph Layer1 ["Layer 1: NLP Intent Understanding (< 300M Params)"]
-        IntentService["MuRIL CPU Inference Service (Port 8000 / In-Process)<br>• Sequence Truncation (MAX_LEN=64)<br>• torch.inference_mode()<br>• 56 Kaggle Intent Classes<br>• Latency: ~15-20 ms"]
+        IntentService["MuRIL CPU Inference Service (Port 8000 / In-Process)<br>• Sequence Truncation (MAX_LEN=64)<br>• torch.inference_mode()<br>• 56 Kaggle Intent Classes<br>• Latency: not yet benchmarked"]
         SteerCheck{"Is Intent Out of Scope?<br><i>(weather, alarm, music, food)</i>"}
     end
 
@@ -74,10 +74,10 @@ flowchart TD
   - `torch.inference_mode()` disables autograd overhead completely.
   - Multi-threaded CPU execution tuned via `torch.set_num_threads()`.
   - Sentence length clamped to `MAX_LEN=64` (tailored for short voice assistant queries).
-  - Average inference latency: **$15\text{ ms} - 22\text{ ms}$** on standard modern CPU cores.
+  - Inference latency: not yet measured on the trained model. The offline mock reports a fixed placeholder latency, so its numbers are not a benchmark.
 - **Intent Taxonomy**: 56 intents from Anveshan Data Sprint 2.
 - **Out-of-Scope Steering Mechanism**:
-  If a customer deviates into non-banking queries (e.g. *"kal subah 7 baje alarm lagao"* $\to$ `alarm_podcast_coffee_game`, *"aaj mausam kaisa hai"* $\to$ `weather_query`, *"arijit ke gaane chalao"* $\to$ `music_play`), the model catches it in $<20\text{ ms}$. The LLM acknowledges it in Hinglish, politely steers the user back to the application, and lights up an alert on the dashboard.
+  If a customer deviates into non-banking queries (e.g. *"kal subah 7 baje alarm lagao"* $\to$ `alarm_podcast_coffee_game`, *"aaj mausam kaisa hai"* $\to$ `weather_query`, *"arijit ke gaane chalao"* $\to$ `music_play`), the model flags it before the LLM is called. The LLM acknowledges it in Hinglish, politely steers the user back to the application, and lights up an alert on the dashboard.
 
 ### Layer 2: Conversation & Voice (Hinglish Grounded)
 - **Model Grounding**: Integrated with **Sarvam AI** (`sarvam-105b-conversations`), **Groq** (`llama-3.3-70b-versatile`), and an intelligent zero-key **Mock Provider**.

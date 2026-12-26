@@ -1,268 +1,259 @@
+<div align="center">
+
 # Anvesham
 
-> **AI-Powered Multilingual Credit Card Onboarding & Deterministic Underwriting Platform**  
-> Powered by a custom **MuRIL Multilingual NLP Intent Classifier** (Rank 1 on Kaggle Anveshan Data Sprint 2, macro F1 0.870, < 300M parameters) combined with an **Empathetic Hinglish Conversational Agent** and a **100% Deterministic Financial Underwriting Engine** in pure Python.
+**A Hinglish credit-card onboarding assistant where a small intent model reads the customer, an LLM does the talking, and plain Python rules make every credit decision.**
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
-[![Acceptance Tests](https://img.shields.io/badge/acceptance%20tests-12%2F12%20passing-brightgreen.svg)](tests/)
-[![Architecture](https://img.shields.io/badge/architecture-3--layer%20decoupled-orange.svg)](ARCHITECTURE.md)
-[![Model Parameters](https://img.shields.io/badge/nlp%20parameters-%3C%20300M%20(236.6M)-purple.svg)](model_service/)
-[![Inference Latency](https://img.shields.io/badge/cpu%20latency-%3C%2025ms-teal.svg)](model_service/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-24%20passing-brightgreen?logo=pytest)
+![FastAPI](https://img.shields.io/badge/FastAPI-optional-009688?logo=fastapi&logoColor=white)
+![Intent model](https://img.shields.io/badge/intent%20model-MuRIL--base-orange)
+![Runs offline](https://img.shields.io/badge/demo-runs%20offline%2C%20no%20keys-blue)
+
+<img src="docs/assets/demo-ui.png" alt="Hinglish Card Assistant: chat on the left, intent panel, decision engine result and watch-points on the right" width="900">
+
+<sub>Captured from a local run in the default offline mode (mock intent classifier and mock LLM). The persona is #8, an applicant whose typed income is contradicted by bank data.</sub>
+
+</div>
 
 ---
 
-## 1. System Overview
+## The problem
 
-Anvesham solves the two most critical challenges in modern automated financial onboarding:
-1. **Language Barrier in India**: Millions of credit applicants communicate in colloquial, code-mixed **Romanized Hinglish** (*"bhai mera cibil check kar lo"*, *"salary slip nahi hai to card milega kya?"*), which standard English foundation models fail to understand accurately.
-2. **Regulatory & Risk Safety**: Generative LLMs must **never** make credit decisions. Doing so causes non-deterministic limits, hallucinated approvals, and non-compliance with banking regulations (RBI guidelines).
+Many Indian credit-card applicants write the way they talk: romanized, code-mixed Hinglish such as *"salary slip nahi hai to card milega kya?"*. A chat assistant has to understand that. At the same time, a credit decision must be explainable and repeatable, so it cannot come from a generative model whose output changes from run to run.
 
-### The Three Decoupled Layers
+## What it does
+
+Anvesham splits the job into three layers that do not overlap:
+
+1. **Understand.** Each customer message goes to an intent classifier: a fine-tuned [MuRIL-base](https://huggingface.co/google/muril-base-cased) model served on CPU, or a rule-based stand-in when the weights are not present. It returns the intent, the confidence and the top alternatives.
+2. **Converse.** An LLM (Sarvam AI or Groq, or an offline mock) writes the reply in the customer's style. If the intent is off-topic (weather, music, food orders and so on), a fixed Hinglish message steers the customer back to the application before any LLM call is made.
+3. **Decide.** A deterministic rules engine sets status, path, credit limit, card product and KYC mode. No LLM output reaches it.
+
+The web UI shows all three side by side on every turn, together with the scenario's "watch-for" points.
+
+## Features
+
+| Feature | Status | Details |
+|---|---|---|
+| Deterministic decision engine | Working, tested | Bureau bands (≥780 super prime, 740–779 prime, 690–739 near prime, <690 secured), new-to-credit paths, Account Aggregator income check with a 25% overstatement tolerance, FOIR cap of 50%, student and pre-approved tracks. All thresholds live in [`app/engine/config.py`](app/engine/config.py). |
+| 12 acceptance personas | Working, tested | Each persona has an expected status and path; the tests assert all 12. Specs are in [`windows_handoff/SCENARIOS.md`](windows_handoff/SCENARIOS.md). |
+| Off-topic steering | Working | 21 non-banking intents trigger a fixed Hinglish redirect ([`app/llm/base.py`](app/llm/base.py)). |
+| Web UI | Working | Single page: chat, persona picker, auto-play, intent panel, decision panel, watch-points. |
+| Two server modes | Working | Standard-library HTTP server with no pip installs, or FastAPI + Uvicorn. Both expose the same endpoints. |
+| Mock intent classifier | Working | Regex patterns over Hinglish, Hindi and English keywords. Used by default. |
+| MuRIL intent service | Code present, not run here | [`model_service/serve.py`](model_service/serve.py) loads weights from `model_service/muril_intent/`. The weights are not in the repository; you train them with the notebook. |
+| Sarvam / Groq LLM | Code present, not run here | Needs your own API key. |
+| Voice input and output | Partly | The browser's Web Speech API (`hi-IN`) handles speech by default. Server-side STT/TTS uses Sarvam (`saaras:v3`, `bulbul:v3`) or Groq Whisper and needs a key. |
+| Banking intent dataset (phase 2) | Broken | `training/make_banking_dataset.py` fails with `KeyError: "['y'] not in index"` (see Limitations). |
+
+## How it works
 
 ```mermaid
-flowchart TD
-    User["Customer (Text / Voice in Hindi, Hinglish, English)"]
-    
-    subgraph UI ["Client Application (Port 8100)"]
-        ChatPane["Interactive Hinglish Chat & Voice Mic"]
-        LiveDash["Real-time NLP Telemetry & Underwriting Dashboard"]
-    end
-
-    subgraph Layer1 ["Layer 1: Understanding (Custom NLP Model)"]
-        NLPService["MuRIL Intent Classifier (< 300M Params, CPU Optimized)<br>• Sequence Truncation (MAX_LEN=64)<br>• Sub-25ms Real-Time Inference<br>• 56 Kaggle Intent Classes<br>• Out-of-Scope Intent Guardrail"]
-    end
-
-    subgraph Layer2 ["Layer 2: Conversation (Empathetic Dialogue)"]
-        LLMProvider["Romanized Hinglish Conversational Agent<br>• Sarvam AI (sarvam-105b-conversations)<br>• Groq (Llama 3.3 70B) / High-Fidelity Mock<br>• Strict Boundary: Zero Credit Authority"]
-        VoiceIO["Voice: Native Web Speech API / Sarvam Bulbul:v3"]
-    end
-
-    subgraph Layer3 ["Layer 3: Decision Engine (Pure Python Rules)"]
-        RulesEngine["Deterministic Underwriting Engine<br>• Super Prime (≥780), Prime (740-779), Near Prime (690-739)<br>• Low Bureau (<690) Secured Fallback<br>• NTC AA / Payslips Income Verification<br>• FOIR Limit ≤ 50% Affordability Check"]
-        MockBureau[("Mock CIBIL Bureau DB")]
-        MockAA[("Mock Account Aggregator (AA) DB")]
-    end
-
-    User <-->|Speech / Text| ChatPane
-    ChatPane --> NLPService
-    NLPService -->|Intent + Confidence + Latency| LiveDash
-    NLPService -->|Intent & Guidance Context| LLMProvider
-    LLMProvider -->|Empathetic Hinglish Guidance| ChatPane
-    LLMProvider -.->|Voice Synthesizer| VoiceIO -.-> ChatPane
-    ChatPane --> RulesEngine
-    RulesEngine <--> MockBureau
-    RulesEngine <--> MockAA
-    RulesEngine -->|Status, Path, Limit, Watch-Points| LiveDash
+flowchart LR
+    U["Customer message<br/>(Hinglish, Hindi, English)"] --> API["/api/chat<br/>app/main.py or app/server.py"]
+    API --> INT{"INTENT_MODE"}
+    INT -->|mock| MOCK["Regex classifier<br/>app/intent/service.py"]
+    INT -->|service| SVC["MuRIL-base on CPU<br/>model_service/serve.py :8000"]
+    SVC -. unreachable .-> MOCK
+    MOCK & SVC --> STEER{"Off-topic intent?"}
+    STEER -->|yes| FIX["Fixed Hinglish redirect"]
+    STEER -->|no| LLM["LLM_PROVIDER<br/>mock / Sarvam / Groq"]
+    P["Selected persona profile<br/>+ mock CIBIL and AA data"] --> ENG["DecisionEngine<br/>app/engine/rules.py"]
+    API --> ENG
+    FIX & LLM & ENG --> UI["Response: reply, intent, decision,<br/>watch-points"]
 ```
 
-1. **Layer 1: Understanding (`model_service/` & `app/intent/`)**
-   - Every user message is analyzed by a fine-tuned multilingual transformer model (`google/muril-base-cased`, 236.6M parameters, safely $< 300\text{M}$).
-   - Extracts intent, confidence score, alternative probabilities, and inference latency ($<25\text{ ms}$ on standard CPU).
-   - Detects out-of-scope queries (weather, music, alarms, food) and steers the conversation back to the credit card application.
-2. **Layer 2: Conversation (`app/llm/` & `app/voice/`)**
-   - Natural, WhatsApp-style Romanized Hinglish dialog agent powered by Sarvam AI, Groq, or offline high-fidelity Mock.
-   - Collects fields, explains card benefits, and walks users through identity checks.
-   - **Hard Boundary**: Zero authority over credit limits or approvals.
-3. **Layer 3: Decision Engine (`app/engine/`)**
-   - 100% deterministic, audit-compliant Python rules.
-   - Applies bureau score tiers, New-To-Credit (NTC) pathways, Account Aggregator (AA) income verification, and Fixed Obligation to Income Ratio ($\text{FOIR} \le 50\%$) affordability checks.
+The decision engine reads the **selected persona's profile** and the mock bureau and Account Aggregator data. It does not read anything the customer types into the chat. The chat and the decision are shown together, but they are not yet connected (see Limitations).
 
----
+### Why a small classifier in front of the LLM
 
-## 2. Why My Custom NLP Model is Critical Here (Core Value Proposition)
+- **Grounding.** The LLM receives a structured `detected_intent` label, so it does not have to infer intent from the raw text.
+- **Guardrail without an LLM call.** Off-topic messages are caught by the classifier and answered with a fixed message.
+- **Indic vocabulary.** MuRIL was pre-trained on Indian languages and their transliterations; its vocabulary has 197,285 tokens (from the public model config).
+- **Runs locally.** The classifier needs no API key. A fine-tuned MuRIL-base with 56 output classes has about 238M parameters (computed from the public config), small enough for CPU inference.
 
-A common question in AI architecture design is: **"Why not just send every user query straight to an LLM like GPT-4 or Claude?"**
+These are design reasons. Latency, accuracy and cost savings of the trained model have not been measured in this repository.
 
-In financial onboarding for the Indian market, doing so introduces major bottlenecks that break user experience, unit economics, and regulatory compliance. Our custom fine-tuned **MuRIL-base** model ($< 300\text{M}$ parameters, Rank 1 Kaggle Anveshan Data Sprint 2, macro F1 0.870) serves as the irreplaceable foundation for five key reasons:
+## Tech stack
 
-### 1. Ultra-Low Latency First-Line Understanding (< 25ms on CPU)
-- Standard generative LLMs take anywhere from **800ms to 2,500ms** to return a response, which makes real-time voice and rapid turn-taking feel sluggish and robotic.
-- Our custom model runs directly on commodity CPU in **$15\text{ ms} - 22\text{ ms}$** using `torch.inference_mode()` and `MAX_LEN=64` sequence clamping.
-- By the time the user finishes typing or speaking, their intent is already identified and displayed on the live telemetry dashboard before LLM generation begins.
+| Area | Technology |
+|---|---|
+| Language | Python 3.10+ (standard library only for the default server) |
+| Web | FastAPI, Uvicorn, Pydantic v2 (optional), `http.server` (default fallback) |
+| Intent model | `google/muril-base-cased`, PyTorch 2.5 (CPU), Transformers 4.46 |
+| Training | Jupyter notebook for a Kaggle or Colab T4 GPU, cosine warm-up schedule, label smoothing, romanization and chat-style augmentation |
+| LLM providers | Sarvam AI (`sarvam-105b-conversations`), Groq (`llama-3.3-70b-versatile`), offline mock |
+| Voice | Browser Web Speech API; Sarvam `saaras:v3` / `bulbul:v3`; Groq `whisper-large-v3` |
+| Frontend | One static HTML page with vanilla JavaScript |
+| Tests | pytest, plus a standalone runner that needs no pytest |
+| Packaging | Dockerfile for the model service |
 
-### 2. Native Mastery of Code-Mixed Romanized Hinglish
-- Standard LLMs are predominantly trained on formal English and Devanagari Hindi. They frequently stumble on informal, phonetically spelled Romanized Hinglish:
-  - *"bhai mera cibil score check kar lo na"*
-  - *"salary slip nahi hai to kya card mil sakta hai?"*
-  - *"limit kitni milegi pehle ye batao"*
-- Our model uses a dedicated **197,285-token multilingual vocabulary** pre-trained and fine-tuned specifically on Indian languages and Latin transliterations. It accurately maps colloquial, misspelled, and code-mixed utterances to structured intents without requiring expensive prompt engineering.
+## Getting started
 
-### 3. Real-Time Out-of-Scope Guardrailing & Topic Steering
-- Credit applicants frequently digress into non-financial requests mid-flow (e.g. asking for the weather, trying to set an alarm, or asking for music).
-- If unconstrained, a generative LLM will wander off-topic, hallucinate non-banking actions, or get confused about the application state.
-- Our model acts as an **instantaneous firewall**:
-  - *"aaj mumbai me barish hogi kya"* $\to$ `weather_query` ($95\%$ conf, $18\text{ ms}$)
-  - *"kal subah 7 baje alarm lagao"* $\to$ `alarm_podcast_coffee_game` ($96\%$ conf, $17\text{ ms}$)
-  - *"arijit singh ke romantic gaane sunao"* $\to$ `music_play` ($94\%$ conf, $16\text{ ms}$)
-- Within 20ms, the system detects the deviation and instructs the dialogue agent to politely acknowledge the query and steer the user back to completing their card issuance.
+### Prerequisites
 
-### 4. 90%+ Reduction in Cloud Compute & Token Costs
-- Running every conversational check, intent lookup, and telemetry query through massive 70B+ parameter LLMs consumes enormous token bandwidth and incurs heavy API bills.
-- Our lightweight model (236.6M parameters) runs locally with **$0 per-turn API cost**, handling all classification, guardrails, and telemetry on ordinary CPU threads.
+- Python 3.10 or newer. The commands below were run with Python 3.12 (FastAPI mode and tests) and 3.13 (standard-library server).
+- No API keys are needed for the default offline mode.
 
-### 5. Regulatory Compliance & Grounding (Zero Underwriting Hallucination)
-- Under Reserve Bank of India (RBI) guidelines and digital lending norms, credit underwriting decisions must be auditable, explainable, and deterministic.
-- Our model provides clear, structured intent labels (`detected_intent`) that **ground the conversational layer**. The LLM knows exactly what the applicant wants without being allowed to make credit decisions, ensuring all approvals and limits remain strictly in pure Python rules.
-
-### Side-by-Side Architectural Comparison
-
-| Dimension | Naive LLM-Only Approach | Anvesham Architecture (With Custom NLP Model) |
-|---|---|---|
-| **Intent Latency** | 800ms – 2,500ms (Cloud round-trip) | **15ms – 22ms (Local CPU)** |
-| **Hinglish Accuracy** | Inconsistent on phonetically typed slang | **Native 197k Indic & Romanized vocabulary** |
-| **Off-Topic Derailment** | Prone to hallucinations & lost context | **Sub-25ms instant detection & conversational steering** |
-| **Compute / API Cost** | Expensive per-token consumption | **Zero per-turn API cost (runs on commodity CPU)** |
-| **Memory / Size Profile** | Massive (7B – 70B+ parameters) | **Lightweight (< 300M params, 236.6M params)** |
-| **Underwriting Safety** | Risky (LLMs cannot be trusted with risk limits) | **Strictly decoupled: 100% deterministic Python engine** |
-
----
-
-## 3. Quickstart & Installation
-
-### Windows PowerShell One-Click Runner
-
-The repository includes an automated Windows PowerShell launcher that checks dependencies, starts services, and launches the browser:
+### 1. Run with no installs (standard-library server)
 
 ```powershell
-.\run_all.ps1
-```
-
-### Manual Installation & Running
-
-#### Mode A: Zero-Dependency Standard Library Runner (Instant Start)
-Runs with **zero pip dependencies**:
-```powershell
+# Windows PowerShell
+git clone https://github.com/Jihaan-Jain/Anvesham.git
+cd Anvesham
 python app/server.py
 ```
-*Starts standard library HTTP server on port 8100 hosting the web UI, underwriting engine, and conversational state.*
 
-#### Mode B: Production FastAPI + Uvicorn
+```bash
+# macOS / Linux
+git clone https://github.com/Jihaan-Jain/Anvesham.git
+cd Anvesham
+python3 app/server.py
+```
+
+Open http://localhost:8100. To use another port, set `PORT` first (`$env:PORT = "8200"` in PowerShell, `PORT=8200 python3 app/server.py` in bash).
+
+### 2. Run with FastAPI
+
 ```powershell
+# Windows PowerShell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8100 --reload
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8100
 ```
 
-Open your browser at: **`http://localhost:8100`**
+```bash
+# macOS / Linux
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8100
+```
 
----
+On Windows, `.\run_all.ps1` does the same in one step: it creates `.env` from `.env.example` if needed, starts the model service when `INTENT_MODE=service` and the weights exist, opens the browser, and picks FastAPI or the standard-library server depending on what is installed.
 
-## 4. Configuration (`.env`)
+### 3. Try the API
 
-Copy `.env.example` to `.env`:
+```bash
+curl -s -X POST http://localhost:8100/api/chat -H "Content-Type: application/json" \
+  -d '{"message":"aaj mumbai me barish hogi kya","persona_id":"ntc_overstated","turn_index":1}'
+```
+
+In mock mode this returns `"intent": "weather_query"`, `"steered_back": true`, and a decision of `secured_offer` / `secured` with a ₹25,000 limit.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /` | Web UI |
+| `GET /api/health` | Active providers and modes |
+| `GET /api/personas` | The 12 personas with expected outcomes and watch-points |
+| `POST /api/chat` | Intent, reply, decision and watch-points for one turn |
+| `POST /api/voice/stt` | Server-side speech-to-text |
+
+### 4. Optional: the real MuRIL intent model
+
+1. Train it with [`windows_handoff/training/anveshan_muril_deploy.ipynb`](windows_handoff/training/anveshan_muril_deploy.ipynb) on a Kaggle or Colab T4 GPU (the notebook says about 40 minutes). It writes `muril_intent.zip`.
+2. Unzip it into `model_service/muril_intent/`.
+3. Start the service and point the app at it:
+
 ```powershell
-Copy-Item .env.example .env
+cd model_service
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+$env:MODEL_DIR = ".\muril_intent"; .venv\Scripts\python -m uvicorn serve:app --port 8000
+# then, in the app's .env:  INTENT_MODE=service
 ```
 
-Available provider modes:
+The service has its own demo page at http://localhost:8000. If it is unreachable, the app falls back to the mock classifier and adds a `fallback_warning` to the response.
 
-| Provider Mode | LLM Configuration | Intent Classifier | Voice Provider |
+## Configuration
+
+Copy `.env.example` to `.env` (`Copy-Item .env.example .env` in PowerShell, `cp .env.example .env` in bash). Both servers load `.env` at startup.
+
+| Variable | Default | Used by | Purpose |
 |---|---|---|---|
-| **Zero-Key / Offline (Default)** | `LLM_PROVIDER=mock` | `INTENT_MODE=mock` | `VOICE_PROVIDER=mock` (Web Speech API) |
-| **Sarvam AI (Native Hinglish)** | `LLM_PROVIDER=sarvam`<br>`SARVAM_API_KEY=your_key`<br>`SARVAM_MODEL=sarvam-105b-conversations` | `INTENT_MODE=mock` (or `service`) | `VOICE_PROVIDER=sarvam`<br>(STT: `saaras:v3`, TTS: `bulbul:v3`) |
-| **Groq (Llama 3.3 70B)** | `LLM_PROVIDER=groq`<br>`GROQ_API_KEY=your_key` | `INTENT_MODE=mock` | `VOICE_PROVIDER=groq` |
+| `LLM_PROVIDER` | `mock` | app | `mock`, `sarvam` or `groq` |
+| `SARVAM_API_KEY` | empty | app | Needed for the Sarvam LLM and voice |
+| `SARVAM_MODEL` | `sarvam-105b-conversations` | app | Sarvam chat model |
+| `GROQ_API_KEY` | empty | app | Needed for the Groq LLM and voice |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | app | Groq chat model |
+| `INTENT_MODE` | `mock` | app | `mock` or `service` |
+| `INTENT_SERVICE_URL` | `http://localhost:8000` | app | Address of the MuRIL service |
+| `VOICE_PROVIDER` | `mock` | app | `mock` (browser speech), `sarvam` or `groq` |
+| `PORT` | `8100` | `app/server.py` | Port for the standard-library server |
+| `MODEL_DIR` / `INTENT_MODEL_DIR` | `./muril_intent` | model service | Folder with the fine-tuned weights |
+| `MAX_LEN` | `64` | model service | Token truncation length |
+| `TORCH_THREADS` | CPU count | model service | PyTorch CPU threads |
 
----
+## Project structure
 
-## 5. Running Acceptance Tests
-
-Run the deterministic test suite asserting all 12 personas match their exact status and path:
-
-```powershell
-# Using standalone test runner (no pytest required):
-python tests/run_tests.py
-
-# Or using pytest:
-pytest -v tests/test_engine_scenarios.py
 ```
-
-Expected output:
-```text
-======================================================================
-Running Credit Card Decision Engine Acceptance Tests (12 Personas)
-======================================================================
- [PASS] Persona # 1: ntb_super_prime    | Vikram Sethi    -> Status: approve       Path: super_prime
- [PASS] Persona # 2: ntb_prime          | Priya Nair      -> Status: approve       Path: prime
- [PASS] Persona # 3: ntb_near_prime     | Arjun Mehta     -> Status: approve       Path: near_prime
- [PASS] Persona # 4: ntb_pg_stable      | Aarav Menon     -> Status: approve       Path: near_prime
- [PASS] Persona # 5: ntb_pg_new_job     | Nisha Kapoor    -> Status: approve       Path: near_prime
- [PASS] Persona # 6: ntc_unsecured      | Meera Iyer      -> Status: approve       Path: near_prime
- [PASS] Persona # 7: ntc_aa             | Tanvi Shah      -> Status: approve       Path: near_prime
- [PASS] Persona # 8: ntc_overstated     | Imran Qureshi   -> Status: secured_offer Path: secured
- [PASS] Persona # 9: ntc_secured        | Kavya Rao       -> Status: secured_offer Path: secured
- [PASS] Persona #10: ntb_low_score      | Rohan Das       -> Status: secured_offer Path: secured
- [PASS] Persona #11: student            | Ananya Gupta    -> Status: secured_offer Path: student
- [PASS] Persona #12: etb_preapproved    | Asha Rao        -> Status: approve       Path: etb_preapproved
-======================================================================
-Summary: 12 passed, 0 failed out of 12 personas.
-======================================================================
-```
-
----
-
-## 6. Phase 2: Banking Intent Model Adaptation
-
-The repository includes a complete pipeline to expand the general intent classifier into a dedicated banking domain model:
-
-1. **Synthetic Banking Dataset Generator**:
-   ```powershell
-   python training/make_banking_dataset.py
-   ```
-   Generates `training/banking_train.csv` (15 specialized banking intents across Devanagari, Romanized Hinglish, and English) and `training/banking_labels.json`.
-2. **GPU Fine-Tuning Notebook**:
-   Execute `training/train_banking.ipynb` in Kaggle / Colab to produce `muril_banking.zip`.
-3. **Drop-in Deployment**:
-   Extract weights into `model_service/muril_banking/` and set `INTENT_MODEL_DIR=./model_service/muril_banking` in `.env` with zero code modifications.
-
----
-
-## 7. Project Structure
-
-```text
 Anvesham/
 ├── app/
-│   ├── engine/                # Layer 3: Deterministic Underwriting Rules
-│   │   ├── config.py          # Score bands, cutoffs, and multipliers
-│   │   ├── mock_data.py       # CIBIL & Account Aggregator mock records
-│   │   ├── models.py          # CustomerProfile, DecisionResult, ApplicationStatus
-│   │   └── rules.py           # Core underwriting decision tree
-│   ├── intent/                # Layer 1: NLP Intent Service client
-│   │   └── service.py         # MuRIL HTTP client & mock fallback (56 intents)
-│   ├── llm/                   # Layer 2: Conversational Agents
-│   │   ├── base.py            # LLM interface & system prompts
-│   │   ├── factory.py         # Provider dispatcher (Sarvam, Groq, Mock)
-│   │   ├── mock.py            # Contextual Romanized Hinglish fallback
-│   │   ├── groq.py            # Groq Llama 3.3 70B client
-│   │   └── sarvam.py          # Sarvam AI 105b client
-│   ├── voice/                 # Voice STT & TTS Providers
-│   │   ├── base.py            # Voice interface
-│   │   ├── factory.py         # Voice provider dispatcher
-│   │   └── sarvam.py          # Sarvam Saaras:v3 STT & Bulbul:v3 TTS
-│   ├── static/                # Single-page frontend application
-│   │   └── index.html         # Responsive chat, telemetry panel, auto-play
-│   ├── main.py                # FastAPI web server
-│   ├── server.py              # Zero-dependency standard library web server
-│   └── personas.py            # The 12 acceptance persona definitions
-├── model_service/             # MuRIL CPU Microservice (< 300M params)
-│   ├── serve.py               # FastAPI inference service (Port 8000)
-│   ├── labels.json            # 56 Anveshan Sprint 2 intent classes
-│   └── requirements.txt       # PyTorch & HuggingFace dependencies
-├── training/                  # Model Training & Dataset Generation
-│   ├── make_banking_dataset.py # Phase 2 banking dataset generator
-│   ├── train_banking.ipynb    # Cosine-warmup fine-tuning notebook
-│   └── common.py              # Data augmentation & romanization utilities
-├── tests/                     # Automated Test Suites
-│   ├── test_engine_scenarios.py # Pytest acceptance tests
-│   └── run_tests.py           # Zero-dependency test runner
-├── ARCHITECTURE.md            # Comprehensive technical architecture document
-├── SCENARIOS.md               # Acceptance test specifications
-├── run_all.ps1                # Automated Windows PowerShell launcher
-├── requirements.txt           # Python application dependencies
-└── README.md                  # Project overview & documentation
+│   ├── engine/          # Decision engine: config.py (thresholds), rules.py, models.py, mock_data.py
+│   ├── intent/          # Intent client: MuRIL service call with regex-mock fallback
+│   ├── llm/             # LLM providers: base (steering), mock, sarvam, groq, factory
+│   ├── voice/           # STT/TTS providers: mock, sarvam, groq, factory
+│   ├── static/          # index.html (the whole UI)
+│   ├── personas.py      # The 12 acceptance personas
+│   ├── main.py          # FastAPI server
+│   └── server.py        # Standard-library server, same endpoints
+├── model_service/       # MuRIL CPU inference service, client, labels.json (56 intents), Dockerfile
+├── training/            # Phase 2: banking dataset generator, banking notebook, augmentation utils
+├── windows_handoff/     # Original build brief, SCENARIOS.md, intent-model training notebook and data
+├── tests/               # pytest acceptance tests + standalone runner
+├── docs/assets/         # README screenshot
+├── ARCHITECTURE.md      # Longer architecture write-up
+├── run_all.ps1          # Windows one-step launcher
+├── requirements.txt     # App dependencies (FastAPI mode and tests)
+└── .env.example         # Configuration template
 ```
 
----
+## Test results
 
-## 8. License
+The tests cover the decision engine: each of the 12 personas must produce its expected status and path, and 12 more tests check limits, verification methods and KYC modes.
 
-Distributed under the MIT License. See `LICENSE` for details.
+```bash
+python -m pytest -q tests/
+```
+
+```
+24 passed in 0.20s
+```
+
+Without pytest:
+
+```bash
+python tests/run_tests.py
+```
+
+```
+Summary: 12 passed, 0 failed out of 12 personas.
+```
+
+Both were run on Windows 11 with Python 3.12 (pytest) and 3.13 (standalone runner). The intent model, the LLM providers and the voice providers have no automated tests.
+
+## Limitations
+
+- **The chat does not drive the decision.** The engine evaluates the selected persona's stored profile. Income or details typed in the chat are not parsed or passed to it. The demo shows how each persona *should* be decided, not a live decision on what the customer says.
+- **Mock mode reports synthetic latencies.** The mock classifier adds a fixed 17.5 ms and the mock LLM adds 15–18 ms to their reported `latency_ms`, so the timings in the UI in default mode are not measurements. In one request, the mock intent reported 18.3 ms while the whole turn took 1.1 ms.
+- **The trained model is not in the repo**, and no evaluation results (F1, accuracy, CPU latency) are committed. The training notebook trains on all rows without a held-out split.
+- **The intent labels are general-assistant intents** (alarms, weather, music), not banking intents. Inside a banking flow they are mainly useful for spotting off-topic messages. Phase 2 is meant to fix this.
+- **Phase 2 is broken.** `python training/make_banking_dataset.py` stops with `KeyError: "['y'] not in index"`: it builds a `target` column, but `augment()` in `training/common.py` expects `y`. `train_banking.ipynb` in turn reads a `target` column that `augment()` does not output.
+- **The mock classifier is keyword-based.** For example, *"mujhe credit card chahiye"* is classified as `general_chitchat`.
+- **Bureau and Account Aggregator data are mocks** keyed by persona id. There is no real CIBIL or AA integration, no authentication and no persistence.
+- **`model_service/` and `windows_handoff/model_service/` are near-duplicates** (only the `INTENT_MODEL_DIR` override differs).
+
+## Roadmap
+
+- [ ] Extract income, EMIs and consent from the conversation and feed them to the decision engine
+- [ ] Fix the `target`/`y` column mismatch so the phase 2 banking dataset and notebook run
+- [ ] Add a held-out evaluation for the MuRIL model and commit F1 and CPU latency numbers
+- [ ] Report real timings in mock mode instead of fixed offsets
+- [ ] Add tests for the intent client, steering logic and API endpoints
+- [ ] Remove the duplicate `model_service/` copy
+
+## Author
+
+**Jihaan Jain**: [GitHub @Jihaan-Jain](https://github.com/Jihaan-Jain)
